@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private Notes</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eef1f5, #11161d);
+    --surface: light-dark(#ffffff, #1a212b);
+    --text: light-dark(#18212d, #e6ebf2);
+    --muted: light-dark(#566273, #9aa7b8);
+    --line: light-dark(#cdd5df, #313c4b);
+    --accent: light-dark(#28598f, #8ab8ea);
+    --on-accent: light-dark(#ffffff, #0d1620);
+    --danger: light-dark(#ae2f3b, #ff969c);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.65 system-ui, "Noto Sans Thai", "Leelawadee UI", sans-serif; }
+  .wrap { max-width: 42rem; margin: 0 auto; padding: 1rem; }
+  header, .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  header { justify-content: space-between; margin-bottom: 1.5rem; }
+  h1 { font-size: 1.5rem; margin: 0; }
+  h2 { font-size: 1.1rem; margin: 0; overflow-wrap: anywhere; }
+  .card, dialog { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; padding: 1.25rem; }
+  .stack { display: grid; gap: .75rem; }
+  label { display: grid; gap: .25rem; font-weight: 600; }
+  input, textarea, button { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: .5rem; padding: .5rem .75rem; }
+  input, textarea { width: 100%; background: var(--bg); font-weight: 400; }
+  textarea { min-height: 7rem; resize: vertical; }
+  button { background: var(--surface); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .55; cursor: wait; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .msg { color: var(--danger); margin: 0; }
+  .msg:empty { display: none; }
+  #notes { list-style: none; padding: 0; margin: 1.5rem 0; display: grid; gap: .75rem; }
+  #notes p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; }
+  small { color: var(--muted); margin-right: auto; }
+  dialog { width: min(40rem, calc(100% - 2rem)); }
+  dialog::backdrop { background: rgb(0 0 0 / .55); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Private Notes</h1>
+    <div class="row">
+      <span id="username"></span>
+      <button id="themeBtn" type="button">สลับธีม</button>
+      <button id="logoutBtn" type="button" hidden>ออกจากระบบ</button>
+    </div>
+  </header>
+
+  <main id="authView" hidden>
+    <form id="authForm" class="card stack">
+      <label>ชื่อผู้ใช้ <input name="username" autocomplete="username" required></label>
+      <label>รหัสผ่าน <input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="msg" id="authMsg" role="alert"></p>
+      <button class="primary" value="login">เข้าสู่ระบบ</button>
+      <button value="register">สมัครสมาชิก</button>
+    </form>
+  </main>
+
+  <main id="appView" hidden>
+    <form id="addForm" class="card stack">
+      <label>หัวข้อ <input name="title" required></label>
+      <label>เนื้อหา <textarea name="content" required></textarea></label>
+      <button class="primary">เพิ่มโน้ต</button>
+    </form>
+    <p class="msg" id="appMsg" role="alert"></p>
+    <ul id="notes"></ul>
+  </main>
+</div>
+
+<dialog id="editDialog" aria-label="แก้ไขโน้ต">
+  <form id="editForm" class="stack">
+    <label>หัวข้อ <input name="title" required></label>
+    <label>เนื้อหา <textarea name="content" required></textarea></label>
+    <p class="msg" id="editMsg" role="alert"></p>
+    <div class="row">
+      <button class="primary">บันทึก</button>
+      <button type="button" id="cancelBtn">ยกเลิก</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const getToken = () => localStorage.getItem('token');
+let editingId = null;
+
+async function api(path, { method = 'GET', body, auth = true } = {}) {
+  const token = getToken();
+  if (auth && !token) { showAuth(); throw new Error(''); }
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (auth) headers.Authorization = `Bearer ${token}`;
+
+  let res;
+  try {
+    res = await fetch(path, { method, headers, body: body && JSON.stringify(body) });
+  } catch {
+    throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง');
+  }
+  // ทิ้งคำตอบของ session เก่า (ออกจากระบบหรือสลับบัญชีระหว่างรอ)
+  if (auth && token !== getToken()) throw new Error('');
+  if (auth && res.status === 401) {
+    showAuth('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
+    throw new Error('');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : `ทำรายการไม่สำเร็จ (${res.status})`);
+  }
+  return data;
+}
+
+// ปิดปุ่มระหว่างรอ กันกดซ้ำ และแสดง error
+async function run(buttons, msg, task) {
+  msg.textContent = '';
+  buttons.forEach((b) => (b.disabled = true));
+  try { await task(); }
+  catch (e) { msg.textContent = e.message; }
+  finally { buttons.forEach((b) => (b.disabled = false)); }
+}
+
+function showAuth(message = '') {
+  localStorage.removeItem('token');
+  $('#editDialog').close();
+  $('#appView').hidden = $('#logoutBtn').hidden = true;
+  $('#authView').hidden = false;
+  $('#notes').replaceChildren();
+  $('#username').textContent = '';
+  $('#addForm').reset();
+  $('#editForm').reset();
+  $('#appMsg').textContent = '';
+  $('#authMsg').textContent = message;
+}
+
+function showApp() {
+  $('#authView').hidden = true;
+  $('#appView').hidden = $('#logoutBtn').hidden = false;
+  run([], $('#appMsg'), async () => {
+    $('#username').textContent = (await api('/me')).username;
+    await loadNotes();
+  });
+}
+
+function el(tag, text = '', className = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
+}
+
+function formatDate(value) {
+  // ถ้าไม่มี timezone ถือว่าเป็น UTC (แบบ CURRENT_TIMESTAMP ของ SQLite)
+  let iso = String(value).replace(' ', 'T');
+  if (!/(Z|[+-]\d\d:?\d\d)$/i.test(iso)) iso += 'Z';
+  const date = new Date(iso);
+  return isNaN(date) ? String(value) : date.toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+async function loadNotes() {
+  const notes = await api('/notes');
+  const items = [...notes].sort((a, b) => b.id - a.id).map((note) => {
+    const li = el('li', '', 'card');
+    const actions = el('div', '', 'row');
+    const edit = el('button', 'แก้ไข');
+    const del = el('button', 'ลบ', 'danger');
+    edit.onclick = () => openEdit(note);
+    del.onclick = () => {
+      if (!confirm(`ลบโน้ต "${note.title}" ?`)) return;
+      run([edit, del], $('#appMsg'), async () => {
+        await api(`/notes/${encodeURIComponent(note.id)}`, { method: 'DELETE' });
+        await loadNotes();
+      });
+    };
+    actions.append(el('small', formatDate(note.created_at)), edit, del);
+    li.append(el('h2', note.title), el('p', note.content), actions);
+    return li;
+  });
+  $('#notes').replaceChildren(...(items.length ? items : [el('li', 'ยังไม่มีโน้ต เพิ่มโน้ตแรกได้จากฟอร์มด้านบน')]));
+}
+
+function openEdit(note) {
+  editingId = note.id;
+  const f = $('#editForm').elements;
+  f.title.value = note.title;
+  f.content.value = note.content;
+  $('#editMsg').textContent = '';
+  $('#editDialog').showModal();
+}
+
+const noteBody = (form) => ({
+  title: form.elements.title.value.trim(),
+  content: form.elements.content.value,
+});
+
+$('#authForm').onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const action = e.submitter?.value || 'login';
+  const body = { username: form.elements.username.value.trim(), password: form.elements.password.value };
+  run([...form.querySelectorAll('button')], $('#authMsg'), async () => {
+    if (action === 'register') await api('/register', { method: 'POST', body, auth: false });
+    const { token } = await api('/login', { method: 'POST', body, auth: false });
+    localStorage.setItem('token', token);
+    form.reset();
+    showApp();
+  });
+};
+
+$('#addForm').onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target;
+  run([...form.querySelectorAll('button')], $('#appMsg'), async () => {
+    await api('/notes', { method: 'POST', body: noteBody(form) });
+    form.reset();
+    await loadNotes();
+  });
+};
+
+$('#editForm').onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const id = editingId;
+  run([e.submitter].filter(Boolean), $('#editMsg'), async () => {
+    await api(`/notes/${encodeURIComponent(id)}`, { method: 'PUT', body: noteBody(form) });
+    if (id === editingId) $('#editDialog').close();
+    await loadNotes();
+  });
+};
+
+$('#cancelBtn').onclick = () => $('#editDialog').close();
+
+$('#logoutBtn').onclick = async () => {
+  try { await api('/logout', { method: 'POST' }); }
+  catch { /* ออกจากระบบฝั่ง browser ต่อ แม้ server ตอบผิดพลาด */ }
+  showAuth();
+};
+
+const root = document.documentElement;
+root.dataset.theme = localStorage.getItem('theme') || '';
+$('#themeBtn').onclick = () => {
+  const current = root.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  root.dataset.theme = current === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('theme', root.dataset.theme);
+};
+
+// login/logout จากแท็บอื่น ให้แท็บนี้ตามด้วย
+addEventListener('storage', (e) => { if (e.key === 'token' || e.key === null) location.reload(); });
+
+getToken() ? showApp() : showAuth();
+</script>
+</body>
+</html>
